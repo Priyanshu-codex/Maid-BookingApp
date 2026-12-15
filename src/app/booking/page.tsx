@@ -6,8 +6,8 @@ import { AppShell } from '@/components/layout/AppShell';
 import { Maid } from '@/lib/types';
 import { useAuth } from '@/lib/auth-context';
 import { useApp } from '@/lib/app-context';
-import { formatINR, generateTransactionId } from '@/lib/utils';
-import { CheckCircle, ChevronLeft, ChevronRight, Loader, Wrench, CreditCard, Smartphone, Lock, AlertCircle } from 'lucide-react';
+import { formatINR } from '@/lib/utils';
+import { CheckCircle, ChevronLeft, ChevronRight, Loader, Wrench, CreditCard, Smartphone, Banknote, Lock, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
@@ -36,7 +36,32 @@ function BookingWizard() {
   const [duration, setDuration] = useState(2);
   const [address, setAddress] = useState(user?.address ?? '');
   const [area, setArea] = useState(user?.area ?? selectedArea);
-  const [paymentMethod, setPaymentMethod] = useState<'razorpay' | 'phonepe'>('razorpay');
+  const [paymentMethod, setPaymentMethod] = useState<'razorpay' | 'phonepe' | 'cash'>('cash');
+  const [paymentConfig, setPaymentConfig] = useState<{
+    razorpayConfigured: boolean;
+    phonePeConfigured: boolean;
+  }>({ razorpayConfigured: false, phonePeConfigured: false });
+  const [confirmedPaid, setConfirmedPaid] = useState(false);
+
+  useEffect(() => {
+    if (user?.address && !address) setAddress(user.address);
+    if (user?.area && !area) setArea(user.area);
+  }, [user?.address, user?.area, address, area]);
+
+  useEffect(() => {
+    import('@/lib/services/paymentService')
+      .then(({ fetchPaymentConfig }) => fetchPaymentConfig())
+      .then((cfg) => {
+        setPaymentConfig({
+          razorpayConfigured: cfg.razorpayConfigured,
+          phonePeConfigured: cfg.phonePeConfigured,
+        });
+        if (cfg.razorpayConfigured) setPaymentMethod('razorpay');
+        else if (cfg.phonePeConfigured) setPaymentMethod('phonepe');
+        else setPaymentMethod('cash');
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     async function load() {
@@ -136,10 +161,19 @@ function BookingWizard() {
       router.push(`/login?role=customer`);
       return;
     }
+    if (paymentMethod === 'razorpay' && !paymentConfig.razorpayConfigured) {
+      showToast('error', 'Gateway Not Configured', 'Razorpay credentials are not configured. Please choose Cash on Service.');
+      return;
+    }
+    if (paymentMethod === 'phonepe' && !paymentConfig.phonePeConfigured) {
+      showToast('error', 'Gateway Not Configured', 'PhonePe credentials are not configured. Please choose Cash on Service.');
+      return;
+    }
+
     setProcessing(true);
     try {
       const { createBooking } = await import('@/lib/services/bookingService');
-      const txnId = generateTransactionId('PAY');
+      const isCash = paymentMethod === 'cash';
 
       const res = await createBooking({
         customerId: user.id,
@@ -159,13 +193,13 @@ function BookingWizard() {
         serviceAmount,
         tax: 0,
         discount: 0,
-        bookingStatus: 'confirmed',
-        paymentStatus: 'paid',
+        bookingStatus: isCash ? 'awaiting_maid' : 'confirmed',
+        paymentStatus: isCash ? 'unpaid' : 'paid',
         paymentGateway: paymentMethod,
-        transactionId: txnId,
       });
 
       if (res.success && res.bookingNumber) {
+        setConfirmedPaid(!isCash);
         setBookingNumber(res.bookingNumber);
         setStep(6); // Success step
       } else {
@@ -393,8 +427,31 @@ function BookingWizard() {
 
                 <div className="space-y-2.5">
                   {[
-                    { id: 'razorpay' as const, label: 'Razorpay', desc: 'Cards, UPI, Net Banking', Icon: CreditCard },
-                    { id: 'phonepe' as const, label: 'PhonePe', desc: 'UPI & PhonePe Wallet', Icon: Smartphone },
+                    {
+                      id: 'cash' as const,
+                      label: 'Cash on Service',
+                      desc: 'Pay after work completion (No online gateway needed)',
+                      Icon: Banknote,
+                      available: true,
+                    },
+                    {
+                      id: 'razorpay' as const,
+                      label: 'Razorpay',
+                      desc: paymentConfig.razorpayConfigured
+                        ? 'Cards, UPI, Net Banking'
+                        : 'Requires Razorpay API keys in environment',
+                      Icon: CreditCard,
+                      available: paymentConfig.razorpayConfigured,
+                    },
+                    {
+                      id: 'phonepe' as const,
+                      label: 'PhonePe',
+                      desc: paymentConfig.phonePeConfigured
+                        ? 'UPI & PhonePe Wallet'
+                        : 'Requires PhonePe merchant keys in environment',
+                      Icon: Smartphone,
+                      available: paymentConfig.phonePeConfigured,
+                    },
                   ].map(gw => (
                     <button
                       key={gw.id}
@@ -404,7 +461,7 @@ function BookingWizard() {
                         paymentMethod === gw.id
                           ? 'border-[var(--primary-600)] bg-[var(--primary-50)]'
                           : 'border-[var(--border)] bg-white hover:bg-[var(--gray-50)]'
-                      }`}
+                      } ${!gw.available ? 'opacity-65' : ''}`}
                     >
                       <div className="flex items-center gap-3">
                         <div className="size-10 rounded-xl bg-[var(--gray-100)] flex items-center justify-center">
@@ -421,16 +478,27 @@ function BookingWizard() {
                 </div>
 
                 <div className="p-4 rounded-xl bg-[var(--primary-50)] text-center">
-                  <div className="text-xs text-[var(--primary-600)]">Total Payable</div>
+                  <div className="text-xs text-[var(--primary-600)]">
+                    {paymentMethod === 'cash' ? 'Payable on Service Completion' : 'Total Payable'}
+                  </div>
                   <div className="text-3xl font-black text-[var(--primary-700)] mt-0.5">{formatINR(totalAmount)}</div>
                 </div>
 
                 <p className="text-[11px] text-[var(--text-muted)] text-center flex items-center justify-center gap-1">
-                  <Lock className="size-3" /> Encrypted secure payment via {paymentMethod === 'razorpay' ? 'Razorpay' : 'PhonePe'}
+                  <Lock className="size-3" />{' '}
+                  {paymentMethod === 'cash'
+                    ? 'Booking request sent directly to the maid partner'
+                    : `Encrypted secure payment via ${paymentMethod === 'razorpay' ? 'Razorpay' : 'PhonePe'}`}
                 </p>
 
                 <Button onClick={handlePayment} disabled={processing} className="w-full h-12 text-base font-bold">
-                  {processing ? <Loader className="size-5 animate-spin" /> : `Pay ${formatINR(totalAmount)} Now`}
+                  {processing ? (
+                    <Loader className="size-5 animate-spin" />
+                  ) : paymentMethod === 'cash' ? (
+                    `Confirm Booking (${formatINR(totalAmount)} on Service)`
+                  ) : (
+                    `Pay ${formatINR(totalAmount)} Now`
+                  )}
                 </Button>
               </CardContent>
             </Card>
@@ -447,7 +515,7 @@ function BookingWizard() {
                 Your booking #{bookingNumber} with {maid.name} has been placed successfully.
               </p>
               <Badge variant="success" className="mx-auto mb-6 px-3 py-1 text-xs">
-                Status: Confirmed & Paid
+                {confirmedPaid ? 'Status: Confirmed & Paid' : 'Status: Awaiting Maid Confirmation'}
               </Badge>
               <div className="space-y-2">
                 <Button onClick={() => router.push('/bookings')} className="w-full h-11">

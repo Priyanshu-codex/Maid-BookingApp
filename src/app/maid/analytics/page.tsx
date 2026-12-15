@@ -51,13 +51,27 @@ export default function MaidAnalyticsPage() {
     ? Math.round((completed.length / bookings.length) * 100)
     : 100;
 
-  // Monthly breakdown simulation
-  const monthlyData = [
-    { month: 'May', earnings: Math.round(netEarnings * 0.2) },
-    { month: 'Jun', earnings: Math.round(netEarnings * 0.25) },
-    { month: 'Jul', earnings: Math.round(netEarnings * 0.25) },
-    { month: 'Aug', earnings: Math.round(netEarnings * 0.3) },
-  ];
+  // Real monthly breakdown for the last 4 months from completed bookings
+  const monthlyData = (() => {
+    const now = new Date();
+    const months: { month: string; key: string; earnings: number }[] = [];
+    for (let i = 3; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = d.toLocaleString('en-IN', { month: 'short' });
+      months.push({ month: label, key, earnings: 0 });
+    }
+    for (const b of completed) {
+      const d = new Date(b.date || b.createdAt);
+      if (Number.isNaN(d.getTime())) continue;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const bucket = months.find((m) => m.key === key);
+      if (bucket) {
+        bucket.earnings += Math.round((b.totalAmount || 0) * 0.95);
+      }
+    }
+    return months;
+  })();
 
   const maxMonthEarnings = Math.max(...monthlyData.map(m => m.earnings), 1);
 
@@ -113,7 +127,7 @@ export default function MaidAnalyticsPage() {
             <div className="size-8 rounded-xl bg-[var(--gray-100)] text-[var(--text-secondary)] flex items-center justify-center mb-2">
               <Eye className="size-4" />
             </div>
-            <div className="text-xl font-black text-[var(--text-primary)]">{maid?.profileViews || 42}</div>
+            <div className="text-xl font-black text-[var(--text-primary)]">{maid?.profileViews ?? 0}</div>
             <div className="text-xs font-bold text-[var(--text-secondary)]">Profile Views</div>
             <div className="text-[11px] text-[var(--text-muted)] mt-0.5">By local customers</div>
           </Card>

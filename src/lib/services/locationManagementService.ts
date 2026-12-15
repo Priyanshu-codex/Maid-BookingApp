@@ -10,15 +10,16 @@ import {
   where,
   orderBy,
 } from 'firebase/firestore';
-import { db } from '../firebase/config';
+import { db, isFirebaseConfigured } from '../firebase/config';
 import { CityConfig, LocalityConfig } from '../types';
 import { SUPPORTED_CITIES, SUPPORTED_AREAS } from '../mockData';
+import { apiJson, createSubscription, emitTopic } from '../realtime-bus';
 
 const CITIES_COL = 'locations_cities';
 const LOCALITIES_COL = 'locations_localities';
 
-// Seed default cities & localities into Firestore if empty
 async function seedDefaultLocationsIfNeeded() {
+  if (!isFirebaseConfigured) return;
   try {
     const citySnap = await getDocs(collection(db, CITIES_COL));
     if (citySnap.empty) {
@@ -32,7 +33,6 @@ async function seedDefaultLocationsIfNeeded() {
           createdAt: new Date().toISOString(),
         });
 
-        // Seed localities for this city
         const defaultAreas = SUPPORTED_AREAS[cityName] || [];
         for (const areaName of defaultAreas) {
           const locId = `loc-${cityName.toLowerCase()}-${areaName.toLowerCase().replace(/\s+/g, '-')}`;
@@ -48,110 +48,103 @@ async function seedDefaultLocationsIfNeeded() {
         }
       }
     }
-  } catch (err: any) {
-    const isPermissionError =
-      err?.code === 'permission-denied' ||
-      String(err?.message || err).includes('permission') ||
-      String(err?.message || err).includes('permissions');
-    if (!isPermissionError) {
-      console.warn('Seeding locations skipped or failed:', err);
-    }
+  } catch {
+    // Skip if permission denied
   }
 }
 
-// ----------------------------------------------------------------------
-// CITIES SUBSCRIPTIONS & CRUD
-// ----------------------------------------------------------------------
-
 export function subscribeToAllCities(callback: (cities: CityConfig[]) => void) {
+  if (!isFirebaseConfigured) {
+    return createSubscription(
+      'locations',
+      async () => {
+        try {
+          const res = await apiJson<{ cities: CityConfig[] }>('/api/locations', { cache: 'no-store' });
+          callback(res.cities);
+        } catch {
+          callback([]);
+        }
+      },
+      10000
+    );
+  }
+
   seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(collection(db, CITIES_COL), orderBy('name', 'asc'));
   return onSnapshot(
     q,
     (snapshot) => {
       if (snapshot.empty) {
-        // Fallback mock cities
-        const fallback: CityConfig[] = SUPPORTED_CITIES.map((c) => ({
-          id: `city-${c.toLowerCase()}`,
-          name: c,
-          state: 'Chhattisgarh',
-          isOperational: true,
-          createdAt: new Date().toISOString(),
-        }));
-        callback(fallback);
+        callback([]);
         return;
       }
-      const cities: CityConfig[] = snapshot.docs.map((d) => d.data() as CityConfig);
-      callback(cities);
+      callback(snapshot.docs.map((d) => d.data() as CityConfig));
     },
-    (err: any) => {
-      if (!err?.code?.includes('permission') && !String(err?.message || err).includes('permission')) {
-        console.warn('Error in subscribeToAllCities:', err);
-      }
-      const fallback: CityConfig[] = SUPPORTED_CITIES.map((c) => ({
-        id: `city-${c.toLowerCase()}`,
-        name: c,
-        state: 'Chhattisgarh',
-        isOperational: true,
-        createdAt: new Date().toISOString(),
-      }));
-      callback(fallback);
-    }
+    () => callback([])
   );
 }
 
 export function subscribeToOperationalCities(callback: (cities: CityConfig[]) => void) {
+  if (!isFirebaseConfigured) {
+    return createSubscription(
+      'locations',
+      async () => {
+        try {
+          const res = await apiJson<{ cities: CityConfig[] }>('/api/locations?operationalOnly=1', {
+            cache: 'no-store',
+          });
+          callback(res.cities);
+        } catch {
+          callback([]);
+        }
+      },
+      10000
+    );
+  }
+
   seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(collection(db, CITIES_COL), where('isOperational', '==', true));
   return onSnapshot(
     q,
     (snapshot) => {
-      if (snapshot.empty) {
-        const fallback: CityConfig[] = SUPPORTED_CITIES.map((c) => ({
-          id: `city-${c.toLowerCase()}`,
-          name: c,
-          state: 'Chhattisgarh',
-          isOperational: true,
-          createdAt: new Date().toISOString(),
-        }));
-        callback(fallback);
-        return;
-      }
-      const cities: CityConfig[] = snapshot.docs
+      const cities = snapshot.docs
         .map((d) => d.data() as CityConfig)
         .sort((a, b) => a.name.localeCompare(b.name));
       callback(cities);
     },
-    (err: any) => {
-      if (!err?.code?.includes('permission') && !String(err?.message || err).includes('permission')) {
-        console.warn('Error in subscribeToOperationalCities:', err);
-      }
-      const fallback: CityConfig[] = SUPPORTED_CITIES.map((c) => ({
-        id: `city-${c.toLowerCase()}`,
-        name: c,
-        state: 'Chhattisgarh',
-        isOperational: true,
-        createdAt: new Date().toISOString(),
-      }));
-      callback(fallback);
-    }
+    () => callback([])
   );
 }
 
-export async function addCity(cityName: string, state = 'Chhattisgarh', isOperational = true): Promise<{ success: boolean; id?: string; error?: string }> {
+export async function addCity(
+  cityName: string,
+  state = 'Chhattisgarh',
+  isOperational = true
+): Promise<{ success: boolean; id?: string; error?: string }> {
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ success: boolean; id?: string; error?: string }>(
+        '/api/locations/cities',
+        {
+          method: 'POST',
+          body: JSON.stringify({ name: cityName, state, isOperational }),
+        }
+      );
+      emitTopic('locations');
+      return res;
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : 'Failed to add city.' };
+    }
+  }
+
   try {
     const trimmedName = cityName.trim();
     if (!trimmedName) return { success: false, error: 'City name is required.' };
-
-    // Check duplicate
-    const q = query(collection(db, CITIES_COL));
-    const existing = await getDocs(q);
+    const existing = await getDocs(query(collection(db, CITIES_COL)));
     const isDuplicate = existing.docs.some(
       (d) => (d.data() as CityConfig).name.toLowerCase() === trimmedName.toLowerCase()
     );
-    if (isDuplicate) {
-      return { success: false, error: `City "${trimmedName}" already exists.` };
-    }
+    if (isDuplicate) return { success: false, error: `City "${trimmedName}" already exists.` };
 
     const cityId = `city-${Date.now()}`;
     const newCity: CityConfig = {
@@ -161,109 +154,155 @@ export async function addCity(cityName: string, state = 'Chhattisgarh', isOperat
       isOperational,
       createdAt: new Date().toISOString(),
     };
-
     await setDoc(doc(db, CITIES_COL, cityId), newCity);
     return { success: true, id: cityId };
-  } catch (err: any) {
-    console.error('Error adding city:', err);
-    return { success: false, error: err.message || 'Failed to add city.' };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to add city.' };
   }
 }
 
-export async function updateCity(cityId: string, partial: Partial<CityConfig>): Promise<{ success: boolean; error?: string }> {
+export async function updateCity(
+  cityId: string,
+  partial: Partial<CityConfig>
+): Promise<{ success: boolean; error?: string }> {
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ success: boolean; error?: string }>(
+        `/api/locations/cities/${encodeURIComponent(cityId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(partial),
+        }
+      );
+      emitTopic('locations');
+      return res;
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : 'Failed to update city.' };
+    }
+  }
+
   try {
-    const docRef = doc(db, CITIES_COL, cityId);
-    await updateDoc(docRef, {
-      ...partial,
-      updatedAt: new Date().toISOString(),
-    });
+    await updateDoc(doc(db, CITIES_COL, cityId), { ...partial, updatedAt: new Date().toISOString() });
     return { success: true };
-  } catch (err: any) {
-    console.error('Error updating city:', err);
-    return { success: false, error: err.message || 'Failed to update city.' };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to update city.' };
   }
 }
 
-export async function toggleCityOperational(cityId: string, isOperational: boolean): Promise<{ success: boolean; error?: string }> {
+export async function toggleCityOperational(
+  cityId: string,
+  isOperational: boolean
+): Promise<{ success: boolean; error?: string }> {
   return updateCity(cityId, { isOperational });
 }
 
 export async function deleteCity(cityId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ success: boolean; error?: string }>(
+        `/api/locations/cities/${encodeURIComponent(cityId)}`,
+        { method: 'DELETE' }
+      );
+      emitTopic('locations');
+      return res;
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : 'Failed to delete city.' };
+    }
+  }
+
   try {
     await deleteDoc(doc(db, CITIES_COL, cityId));
     return { success: true };
-  } catch (err: any) {
-    console.error('Error deleting city:', err);
-    return { success: false, error: err.message || 'Failed to delete city.' };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to delete city.' };
   }
 }
 
-// ----------------------------------------------------------------------
-// LOCALITIES SUBSCRIPTIONS & CRUD
-// ----------------------------------------------------------------------
-
 export function subscribeToAllLocalities(callback: (localities: LocalityConfig[]) => void) {
+  if (!isFirebaseConfigured) {
+    return createSubscription(
+      'locations',
+      async () => {
+        try {
+          const res = await apiJson<{ localities: LocalityConfig[] }>('/api/locations', {
+            cache: 'no-store',
+          });
+          callback(res.localities);
+        } catch {
+          callback([]);
+        }
+      },
+      10000
+    );
+  }
+
   seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(collection(db, LOCALITIES_COL), orderBy('name', 'asc'));
   return onSnapshot(
     q,
-    (snapshot) => {
-      const localities: LocalityConfig[] = snapshot.docs.map((d) => d.data() as LocalityConfig);
-      callback(localities);
-    },
-    (err) => {
-      console.error('Error in subscribeToAllLocalities:', err);
-      callback([]);
-    }
+    (snapshot) => callback(snapshot.docs.map((d) => d.data() as LocalityConfig)),
+    () => callback([])
   );
 }
 
-export function subscribeToCityLocalities(cityName: string, callback: (localities: LocalityConfig[]) => void) {
+export function subscribeToCityLocalities(
+  cityName: string,
+  callback: (localities: LocalityConfig[]) => void
+) {
+  if (!isFirebaseConfigured) {
+    return createSubscription(
+      'locations',
+      async () => {
+        try {
+          const res = await apiJson<{ localities: LocalityConfig[] }>(
+            `/api/locations?city=${encodeURIComponent(cityName)}`,
+            { cache: 'no-store' }
+          );
+          callback(res.localities);
+        } catch {
+          callback([]);
+        }
+      },
+      10000
+    );
+  }
+
   seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(collection(db, LOCALITIES_COL), where('cityName', '==', cityName));
   return onSnapshot(
     q,
     (snapshot) => {
-      if (snapshot.empty) {
-        // Fallback default localities if none in db yet
-        const defaultAreas = SUPPORTED_AREAS[cityName] || [];
-        const fallback: LocalityConfig[] = defaultAreas.map((a) => ({
-          id: `loc-${cityName.toLowerCase()}-${a.toLowerCase()}`,
-          cityName,
-          name: a,
-          isOperational: true,
-          isCustomLocality: false,
-          status: 'approved',
-          createdAt: new Date().toISOString(),
-        }));
-        callback(fallback);
-        return;
-      }
-      const localities: LocalityConfig[] = snapshot.docs
+      const localities = snapshot.docs
         .map((d) => d.data() as LocalityConfig)
         .sort((a, b) => a.name.localeCompare(b.name));
       callback(localities);
     },
-    (err: any) => {
-      if (!err?.code?.includes('permission') && !String(err?.message || err).includes('permission')) {
-        console.warn(`Error in subscribeToCityLocalities for ${cityName}:`, err);
-      }
-      const defaultAreas = SUPPORTED_AREAS[cityName] || [];
-      const fallback: LocalityConfig[] = defaultAreas.map((a) => ({
-        id: `loc-${cityName.toLowerCase()}-${a.toLowerCase()}`,
-        cityName,
-        name: a,
-        isOperational: true,
-        isCustomLocality: false,
-        status: 'approved',
-        createdAt: new Date().toISOString(),
-      }));
-      callback(fallback);
-    }
+    () => callback([])
   );
 }
 
-export function subscribeToOperationalLocalities(cityName: string, callback: (localities: LocalityConfig[]) => void) {
+export function subscribeToOperationalLocalities(
+  cityName: string,
+  callback: (localities: LocalityConfig[]) => void
+) {
+  if (!isFirebaseConfigured) {
+    return createSubscription(
+      'locations',
+      async () => {
+        try {
+          const res = await apiJson<{ localities: LocalityConfig[] }>(
+            `/api/locations?operationalOnly=1&city=${encodeURIComponent(cityName)}`,
+            { cache: 'no-store' }
+          );
+          callback(res.localities);
+        } catch {
+          callback([]);
+        }
+      },
+      10000
+    );
+  }
+
   seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(
     collection(db, LOCALITIES_COL),
@@ -273,41 +312,12 @@ export function subscribeToOperationalLocalities(cityName: string, callback: (lo
   return onSnapshot(
     q,
     (snapshot) => {
-      if (snapshot.empty) {
-        const defaultAreas = SUPPORTED_AREAS[cityName] || [];
-        const fallback: LocalityConfig[] = defaultAreas.map((a) => ({
-          id: `loc-${cityName.toLowerCase()}-${a.toLowerCase()}`,
-          cityName,
-          name: a,
-          isOperational: true,
-          isCustomLocality: false,
-          status: 'approved',
-          createdAt: new Date().toISOString(),
-        }));
-        callback(fallback);
-        return;
-      }
-      const localities: LocalityConfig[] = snapshot.docs
+      const localities = snapshot.docs
         .map((d) => d.data() as LocalityConfig)
         .sort((a, b) => a.name.localeCompare(b.name));
       callback(localities);
     },
-    (err: any) => {
-      if (!err?.code?.includes('permission') && !String(err?.message || err).includes('permission')) {
-        console.warn(`Error in subscribeToOperationalLocalities for ${cityName}:`, err);
-      }
-      const defaultAreas = SUPPORTED_AREAS[cityName] || [];
-      const fallback: LocalityConfig[] = defaultAreas.map((a) => ({
-        id: `loc-${cityName.toLowerCase()}-${a.toLowerCase()}`,
-        cityName,
-        name: a,
-        isOperational: true,
-        isCustomLocality: false,
-        status: 'approved',
-        createdAt: new Date().toISOString(),
-      }));
-      callback(fallback);
-    }
+    () => callback([])
   );
 }
 
@@ -317,15 +327,33 @@ export async function addLocality(
   isOperational = true,
   isCustomLocality = false
 ): Promise<{ success: boolean; id?: string; error?: string }> {
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ success: boolean; id?: string; error?: string }>(
+        '/api/locations/localities',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            cityName,
+            name: localityName,
+            isOperational,
+            isCustomLocality,
+          }),
+        }
+      );
+      emitTopic('locations');
+      return res;
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : 'Failed to add locality.' };
+    }
+  }
+
   try {
     const trimmedCity = cityName.trim();
     const trimmedName = localityName.trim();
     if (!trimmedCity) return { success: false, error: 'City name is required.' };
     if (!trimmedName) return { success: false, error: 'Locality name is required.' };
-
-    // Duplicate check within same city
-    const q = query(collection(db, LOCALITIES_COL), where('cityName', '==', trimmedCity));
-    const existing = await getDocs(q);
+    const existing = await getDocs(query(collection(db, LOCALITIES_COL), where('cityName', '==', trimmedCity)));
     const isDuplicate = existing.docs.some(
       (d) => (d.data() as LocalityConfig).name.toLowerCase() === trimmedName.toLowerCase()
     );
@@ -343,44 +371,73 @@ export async function addLocality(
       status: isCustomLocality ? 'pending' : 'approved',
       createdAt: new Date().toISOString(),
     };
-
     await setDoc(doc(db, LOCALITIES_COL, locId), newLocality);
     return { success: true, id: locId };
-  } catch (err: any) {
-    console.error('Error adding locality:', err);
-    return { success: false, error: err.message || 'Failed to add locality.' };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to add locality.' };
   }
 }
 
-export async function updateLocality(locId: string, partial: Partial<LocalityConfig>): Promise<{ success: boolean; error?: string }> {
+export async function updateLocality(
+  locId: string,
+  partial: Partial<LocalityConfig>
+): Promise<{ success: boolean; error?: string }> {
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ success: boolean; error?: string }>(
+        `/api/locations/localities/${encodeURIComponent(locId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(partial),
+        }
+      );
+      emitTopic('locations');
+      return res;
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : 'Failed to update locality.' };
+    }
+  }
+
   try {
-    const docRef = doc(db, LOCALITIES_COL, locId);
-    await updateDoc(docRef, {
-      ...partial,
-      updatedAt: new Date().toISOString(),
-    });
+    await updateDoc(doc(db, LOCALITIES_COL, locId), { ...partial, updatedAt: new Date().toISOString() });
     return { success: true };
-  } catch (err: any) {
-    console.error('Error updating locality:', err);
-    return { success: false, error: err.message || 'Failed to update locality.' };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to update locality.' };
   }
 }
 
-export async function toggleLocalityOperational(locId: string, isOperational: boolean): Promise<{ success: boolean; error?: string }> {
+export async function toggleLocalityOperational(
+  locId: string,
+  isOperational: boolean
+): Promise<{ success: boolean; error?: string }> {
   return updateLocality(locId, { isOperational });
 }
 
 export async function deleteLocality(locId: string): Promise<{ success: boolean; error?: string }> {
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ success: boolean; error?: string }>(
+        `/api/locations/localities/${encodeURIComponent(locId)}`,
+        { method: 'DELETE' }
+      );
+      emitTopic('locations');
+      return res;
+    } catch (err: unknown) {
+      return { success: false, error: err instanceof Error ? err.message : 'Failed to delete locality.' };
+    }
+  }
+
   try {
     await deleteDoc(doc(db, LOCALITIES_COL, locId));
     return { success: true };
-  } catch (err: any) {
-    console.error('Error deleting locality:', err);
-    return { success: false, error: err.message || 'Failed to delete locality.' };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to delete locality.' };
   }
 }
 
-// User-submitted custom locality request
-export async function addCustomLocalityRequest(cityName: string, localityName: string): Promise<{ success: boolean; error?: string }> {
+export async function addCustomLocalityRequest(
+  cityName: string,
+  localityName: string
+): Promise<{ success: boolean; error?: string }> {
   return addLocality(cityName, localityName, true, true);
 }

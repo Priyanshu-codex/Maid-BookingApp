@@ -153,6 +153,8 @@ export function LoginForm() {
       showToast('success', 'Logged in with Google!');
       if (targetRole === 'maid') router.push('/maid/dashboard');
       else router.push('/home');
+    } else {
+      showToast('error', 'Google Sign-In Unavailable', result.error || 'Google Sign-In failed.');
     }
   };
 

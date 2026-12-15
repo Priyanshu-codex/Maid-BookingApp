@@ -1,8 +1,8 @@
 import { getMessaging, getToken, onMessage, Messaging } from 'firebase/messaging';
-import { app } from './config';
+import { app, isFirebaseConfigured } from './config';
 
 export async function initMessaging(): Promise<Messaging | null> {
-  if (typeof window === 'undefined') return null;
+  if (!isFirebaseConfigured || typeof window === 'undefined') return null;
   const isSupported = 'serviceWorker' in navigator && 'PushManager' in window;
   if (!isSupported) return null;
 
@@ -16,6 +16,7 @@ export async function initMessaging(): Promise<Messaging | null> {
 }
 
 export async function requestFCMToken(): Promise<string | null> {
+  if (!isFirebaseConfigured) return null;
   try {
     const messaging = await initMessaging();
     if (!messaging) return null;
@@ -30,6 +31,7 @@ export async function requestFCMToken(): Promise<string | null> {
 }
 
 export function onForegroundNotification(callback: (payload: unknown) => void) {
+  if (!isFirebaseConfigured) return;
   initMessaging().then((messaging) => {
     if (messaging) {
       onMessage(messaging, (payload) => {

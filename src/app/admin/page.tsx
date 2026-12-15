@@ -29,6 +29,7 @@ export default function AdminDashboardPage() {
       const approvedMaids = maidsList.filter(m => m.approvalStatus === 'approved').length;
       const pendingMaids = maidsList.filter(m => m.approvalStatus === 'under_review' || m.approvalStatus === 'pending').length;
       const rejectedMaids = maidsList.filter(m => m.approvalStatus === 'rejected').length;
+      const suspendedMaids = maidsList.filter(m => m.approvalStatus === 'suspended').length;
       const completedBookings = bookingsList.filter(b => b.bookingStatus === 'completed').length;
       const confirmedBookings = bookingsList.filter(b => b.bookingStatus === 'confirmed' || b.bookingStatus === 'paid').length;
       const pendingBookings = bookingsList.filter(b => b.bookingStatus === 'pending' || b.bookingStatus === 'awaiting_maid').length;
@@ -37,7 +38,7 @@ export default function AdminDashboardPage() {
 
       setStats({
         customers: { total: customersList.length, newThisMonth: customersList.length },
-        maids: { total: maidsList.length, approved: approvedMaids, pending: pendingMaids, rejected: rejectedMaids, suspended: 0 },
+        maids: { total: maidsList.length, approved: approvedMaids, pending: pendingMaids, rejected: rejectedMaids, suspended: suspendedMaids },
         bookings: { total: bookingsList.length, completed: completedBookings, pending: pendingBookings, confirmed: confirmedBookings, cancelled: cancelledBookings },
         revenue: { gross: grossVolume, platform: Math.round(grossVolume * 0.05), thisMonth: grossVolume, maidEarnings: Math.round(grossVolume * 0.95) },
       });

@@ -3,8 +3,16 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { Notification, AppSettings } from './types';
 import { DEFAULT_APP_SETTINGS } from './mockData';
-import { subscribeToAppSettings, updateAppSettings as updateSettingsInFirestore } from './services/settingsService';
-import { subscribeToUserNotifications, markNotificationAsRead, sendAppNotification } from './services/notificationService';
+import {
+  subscribeToAppSettings,
+  updateAppSettings as updateSettingsInBackend,
+} from './services/settingsService';
+import {
+  subscribeToUserNotifications,
+  markNotificationAsRead,
+  markAllNotificationsAsRead,
+  sendAppNotification,
+} from './services/notificationService';
 import { useAuth } from './auth-context';
 
 interface ToastItem {
@@ -43,7 +51,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [selectedCity, setSelectedCity] = useState('Bhilai');
   const [isOnline] = useState(true);
 
-  // Real-time Settings subscription from Firestore
+  useEffect(() => {
+    if (user?.city) setSelectedCity(user.city);
+    else if (user?.location) setSelectedCity(user.location);
+    if (user?.area) setSelectedArea(user.area);
+  }, [user?.city, user?.location, user?.area]);
+
   useEffect(() => {
     const unsub = subscribeToAppSettings((liveSettings) => {
       setSettings(liveSettings);
@@ -51,31 +64,36 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, []);
 
-  // Real-time Notifications subscription from Firestore
   useEffect(() => {
     if (!user?.id) {
       setNotifications([]);
       return;
     }
     const isAdmin = user.role === 'admin';
-    const unsub = subscribeToUserNotifications(user.id, (liveNotifs) => {
-      setNotifications(liveNotifs);
-    }, isAdmin);
+    const unsub = subscribeToUserNotifications(
+      user.id,
+      (liveNotifs) => {
+        setNotifications(liveNotifs);
+      },
+      isAdmin
+    );
     return () => unsub();
   }, [user?.id, user?.role]);
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadCount = notifications.filter((n) => !n.read).length;
 
   const markRead = useCallback((id: string) => {
     markNotificationAsRead(id).catch(() => {});
-    setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
   }, []);
 
   const markAllRead = useCallback(() => {
-    notifications.forEach(n => {
-      if (!n.read) markNotificationAsRead(n.id).catch(() => {});
+    markAllNotificationsAsRead().catch(() => {
+      notifications.forEach((n) => {
+        if (!n.read) markNotificationAsRead(n.id).catch(() => {});
+      });
     });
-    setNotifications(prev => prev.map(n => ({ ...n, read: true })));
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   }, [notifications]);
 
   const addNotification = useCallback((n: Omit<Notification, 'id' | 'read' | 'createdAt'>) => {
@@ -83,40 +101,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const updateSettings = useCallback((partial: Partial<AppSettings>) => {
-    updateSettingsInFirestore(partial).catch(() => {});
-    setSettings(prev => ({ ...prev, ...partial }));
+    updateSettingsInBackend(partial).catch(() => {});
+    setSettings((prev) => ({ ...prev, ...partial }));
   }, []);
 
   const showToast = useCallback((type: ToastItem['type'], title: string, message?: string) => {
     const id = `toast-${Date.now()}`;
-    setToasts(prev => [...prev, { id, type, title, message }]);
+    setToasts((prev) => [...prev, { id, type, title, message }]);
     setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
+      setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4000);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
-    setToasts(prev => prev.filter(t => t.id !== id));
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   return (
-    <AppContext.Provider value={{
-      notifications,
-      unreadCount,
-      markAllRead,
-      markRead,
-      addNotification,
-      settings,
-      updateSettings,
-      toasts,
-      showToast,
-      dismissToast,
-      selectedArea,
-      setSelectedArea,
-      selectedCity,
-      setSelectedCity,
-      isOnline,
-    }}>
+    <AppContext.Provider
+      value={{
+        notifications,
+        unreadCount,
+        markAllRead,
+        markRead,
+        addNotification,
+        settings,
+        updateSettings,
+        toasts,
+        showToast,
+        dismissToast,
+        selectedArea,
+        setSelectedArea,
+        selectedCity,
+        setSelectedCity,
+        isOnline,
+      }}
+    >
       {children}
     </AppContext.Provider>
   );

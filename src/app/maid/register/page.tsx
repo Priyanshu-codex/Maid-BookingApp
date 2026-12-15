@@ -45,6 +45,8 @@ export default function MaidRegisterPage() {
   const [submitted, setSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showAadhaar, setShowAadhaar] = useState(false);
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Pre-fill fields if user is already logged in
@@ -102,6 +104,7 @@ export default function MaidRegisterPage() {
       if (!form.name.trim() || form.name.trim().length < 2) e.name = 'Enter your full name';
       if (!form.phone || !validatePhone(form.phone)) e.phone = 'Enter a valid 10-digit mobile number';
       if (form.email && !validateEmail(form.email)) e.email = 'Enter a valid email address';
+      if (!user && (!password || password.length < 6)) e.password = 'Create a password (min 6 characters)';
       if (!form.gender) e.gender = 'Select your gender';
     }
     if (s === 1) {
@@ -143,20 +146,24 @@ export default function MaidRegisterPage() {
     try {
       const { submitMaidRegistration } = await import('@/lib/services/maidService');
       const userId = user?.id || '';
-      const res = await submitMaidRegistration(form, userId);
+      const res = await submitMaidRegistration({ ...form, password: password || undefined }, userId);
       if (res.success) {
-        updateUser({
-          role: 'maid',
-          profileCompleted: true,
-          approvalStatus: 'under_review',
-          name: form.name,
-          phone: form.phone,
-          email: form.email || undefined,
-          city: form.city || form.location,
-          location: form.location,
-          area: form.area,
-          address: form.address,
-        });
+        if (res.user) {
+          updateUser(res.user);
+        } else {
+          updateUser({
+            role: 'maid',
+            profileCompleted: true,
+            approvalStatus: 'under_review',
+            name: form.name,
+            phone: form.phone,
+            email: form.email || undefined,
+            city: form.city || form.location,
+            location: form.location,
+            area: form.area,
+            address: form.address,
+          });
+        }
         setSubmitted(true);
         showToast('success', 'Profile submitted!', 'Your registration is under review.');
       } else {
@@ -309,6 +316,30 @@ export default function MaidRegisterPage() {
               <FormField label="Email (Optional)" error={errors.email}>
                 <input className={`input-base ${errors.email ? 'input-error' : ''}`} type="email" inputMode="email" placeholder="your@email.com" value={form.email} onChange={e => update('email', e.target.value)} />
               </FormField>
+              {!user && (
+                <FormField label="Create Password" required error={errors.password}>
+                  <div style={{ position: 'relative' }}>
+                    <input
+                      className={`input-base ${errors.password ? 'input-error' : ''}`}
+                      type={showPassword ? 'text' : 'password'}
+                      placeholder="Min. 6 characters"
+                      value={password}
+                      onChange={e => {
+                        setPassword(e.target.value);
+                        if (errors.password) setErrors(prev => ({ ...prev, password: '' }));
+                      }}
+                      style={{ paddingRight: '44px' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
+                    >
+                      {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                </FormField>
+              )}
               <FormField label="Date of Birth" error={errors.dateOfBirth}>
                 <input className="input-base" type="date" value={form.dateOfBirth} max={maxDob} onChange={e => update('dateOfBirth', e.target.value)} />
               </FormField>

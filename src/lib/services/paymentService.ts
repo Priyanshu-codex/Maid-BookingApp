@@ -1,6 +1,29 @@
 import { doc, setDoc, getDocs, deleteDoc, collection } from 'firebase/firestore';
-import { db } from '../firebase/config';
+import { db, isFirebaseConfigured } from '../firebase/config';
 import { Payment, PaymentGateway, PaymentStatus } from '../types';
+import { apiJson } from '../realtime-bus';
+
+export interface PaymentConfigStatus {
+  razorpayConfigured: boolean;
+  phonePeConfigured: boolean;
+  razorpayEnabled: boolean;
+  phonePeEnabled: boolean;
+  cashEnabled: boolean;
+}
+
+export async function fetchPaymentConfig(): Promise<PaymentConfigStatus> {
+  try {
+    return await apiJson<PaymentConfigStatus>('/api/payments/config', { cache: 'no-store' });
+  } catch {
+    return {
+      razorpayConfigured: false,
+      phonePeConfigured: false,
+      razorpayEnabled: false,
+      phonePeEnabled: false,
+      cashEnabled: true,
+    };
+  }
+}
 
 export async function recordPaymentTransaction(data: {
   bookingId: string;
@@ -11,6 +34,20 @@ export async function recordPaymentTransaction(data: {
   amount: number;
   status: PaymentStatus;
 }): Promise<{ success: boolean; paymentId?: string; error?: string }> {
+  if (!isFirebaseConfigured) {
+    try {
+      return await apiJson<{ success: boolean; paymentId?: string; error?: string }>('/api/payments', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Payment record creation failed.',
+      };
+    }
+  }
+
   try {
     const paymentId = `pay-${Date.now()}`;
     const paymentRecord: Payment = {
@@ -18,10 +55,7 @@ export async function recordPaymentTransaction(data: {
       ...data,
       createdAt: new Date().toISOString(),
     };
-
-    const docRef = doc(db, 'payments', paymentId);
-    await setDoc(docRef, paymentRecord);
-
+    await setDoc(doc(db, 'payments', paymentId), paymentRecord);
     return { success: true, paymentId };
   } catch (err) {
     console.error('Error recording payment transaction:', err);
@@ -30,10 +64,18 @@ export async function recordPaymentTransaction(data: {
 }
 
 export async function fetchAllPaymentsAdmin(): Promise<Payment[]> {
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ payments: Payment[] }>('/api/payments', { cache: 'no-store' });
+      return res.payments || [];
+    } catch {
+      return [];
+    }
+  }
+
   try {
-    const ref = collection(db, 'payments');
-    const snap = await getDocs(ref);
-    return snap.docs.map(d => d.data() as Payment);
+    const snap = await getDocs(collection(db, 'payments'));
+    return snap.docs.map((d) => d.data() as Payment);
   } catch (err) {
     console.warn('Error fetching payments from Firestore:', err);
     return [];
@@ -41,35 +83,22 @@ export async function fetchAllPaymentsAdmin(): Promise<Payment[]> {
 }
 
 export async function deletePaymentRecord(paymentId: string): Promise<boolean> {
+  if (!isFirebaseConfigured) {
+    try {
+      await apiJson<{ success: boolean }>(`/api/payments/${encodeURIComponent(paymentId)}`, {
+        method: 'DELETE',
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   try {
-    const docRef = doc(db, 'payments', paymentId);
-    await deleteDoc(docRef);
+    await deleteDoc(doc(db, 'payments', paymentId));
     return true;
   } catch (err) {
     console.error('Error deleting payment record:', err);
     return false;
   }
-}
-
-// Payment Gateway Verification Stubs (Server-Side Ready)
-export async function createRazorpayOrder(amount: number, bookingNumber: string) {
-  return {
-    id: `order_${Math.random().toString(36).substring(2, 12)}`,
-    amount,
-    currency: 'INR',
-    receipt: bookingNumber,
-  };
-}
-
-export async function verifyRazorpaySignature(paymentId: string, orderId: string, signature: string): Promise<boolean> {
-  return !!(paymentId && orderId && signature);
-}
-
-export async function createPhonePeTxn(amount: number, bookingNumber: string) {
-  return {
-    merchantTransactionId: `MT${Date.now()}`,
-    amount,
-    currency: 'INR',
-    bookingNumber,
-  };
 }
