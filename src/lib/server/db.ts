@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
@@ -12,8 +13,33 @@ function getDatabaseSyncCtor(): typeof DatabaseSyncType {
   return sqlite.DatabaseSync;
 }
 
-const DATA_DIR = process.env.MAIDEASY_DATA_DIR || path.join(process.cwd(), 'data');
-const DB_PATH = path.join(DATA_DIR, 'maideasy.db');
+let cachedDataDir: string | undefined;
+
+export function getDataDir(): string {
+  if (cachedDataDir) return cachedDataDir;
+  if (process.env.MAIDEASY_DATA_DIR) {
+    fs.mkdirSync(process.env.MAIDEASY_DATA_DIR, { recursive: true });
+    cachedDataDir = process.env.MAIDEASY_DATA_DIR;
+    return cachedDataDir;
+  }
+
+  const localDir = path.join(process.cwd(), 'data');
+  if (process.env.VERCEL !== '1') {
+    try {
+      fs.mkdirSync(localDir, { recursive: true });
+      fs.accessSync(localDir, fs.constants.W_OK);
+      cachedDataDir = localDir;
+      return cachedDataDir;
+    } catch {
+      // Read-only filesystem (e.g. serverless) -> fall back to os.tmpdir()
+    }
+  }
+
+  const tmpDir = path.join(os.tmpdir(), 'maideasy-data');
+  fs.mkdirSync(tmpDir, { recursive: true });
+  cachedDataDir = tmpDir;
+  return cachedDataDir;
+}
 
 declare global {
   var __maideasyDb: DatabaseSyncType | undefined;
@@ -242,7 +268,7 @@ function runMigrations(db: DatabaseSyncType) {
     },
   ];
 
-  const insertMigration = db.prepare('INSERT INTO _migrations (name, applied_at) VALUES (?, ?)');
+  const insertMigration = db.prepare('INSERT OR IGNORE INTO _migrations (name, applied_at) VALUES (?, ?)');
   for (const m of migrations) {
     if (!applied.has(m.name)) {
       db.exec('BEGIN;');
@@ -264,7 +290,7 @@ function seedInitialConfigIfNeeded(db: DatabaseSyncType) {
   // 1. Ensure default global settings exist (non-destructive)
   const existingSettings = db.prepare('SELECT key FROM settings WHERE key = ?').get('global');
   if (!existingSettings) {
-    db.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run(
+    db.prepare('INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run(
       'global',
       JSON.stringify(DEFAULT_APP_SETTINGS),
       now
@@ -374,9 +400,10 @@ function seedInitialConfigIfNeeded(db: DatabaseSyncType) {
 
 export function getDb(): DatabaseSyncType {
   if (!globalThis.__maideasyDb) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const dataDir = getDataDir();
+    const dbPath = path.join(dataDir, 'maideasy.db');
     const DatabaseSync = getDatabaseSyncCtor();
-    const db = new DatabaseSync(DB_PATH);
+    const db = new DatabaseSync(dbPath);
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA foreign_keys = ON;');
     db.exec('PRAGMA busy_timeout = 5000;');

@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getDataDir } from './db';
 
-export const UPLOADS_ROOT = path.join(process.env.MAIDEASY_DATA_DIR || path.join(process.cwd(), 'data'), 'uploads');
+export function getUploadsRoot(): string {
+  return path.join(getDataDir(), 'uploads');
+}
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -29,8 +32,9 @@ export function sanitizeRelativePath(relPath: string): string {
 
 export function resolveUploadPath(relPath: string): string {
   const clean = sanitizeRelativePath(relPath);
-  const full = path.resolve(UPLOADS_ROOT, clean);
-  const rootResolved = path.resolve(UPLOADS_ROOT);
+  const uploadsRoot = getUploadsRoot();
+  const full = path.resolve(uploadsRoot, clean);
+  const rootResolved = path.resolve(uploadsRoot);
   if (!full.startsWith(rootResolved + path.sep) && full !== rootResolved) {
     throw new Error('Path traversal rejected.');
   }
