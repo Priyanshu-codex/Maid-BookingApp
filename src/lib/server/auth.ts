@@ -33,13 +33,32 @@ function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+function getSessionSecret(): string {
+  return process.env.SESSION_SECRET || process.env.VERCEL_PROJECT_ID || 'maideasy-session-signing-key';
+}
+
+function signPayload(payloadB64: string): string {
+  return crypto.createHmac('sha256', getSessionSecret()).update(payloadB64).digest('base64url');
+}
+
 export function createSession(userId: string): { token: string; expiresAt: string } {
   const db = getDb();
-  const token = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashToken(token);
+  const rawToken = crypto.randomBytes(32).toString('hex');
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_DURATION_DAYS * 24 * 60 * 60 * 1000);
   const expiresAt = expires.toISOString();
+
+  let token = rawToken;
+  if (process.env.VERCEL === '1') {
+    const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (userRow) {
+      const user = rowToUser(userRow);
+      const payloadB64 = Buffer.from(JSON.stringify({ u: user, exp: expiresAt }), 'utf8').toString('base64url');
+      token = `${rawToken}.${payloadB64}.${signPayload(payloadB64)}`;
+    }
+  }
+
+  const tokenHash = hashToken(token);
 
   // Prune expired sessions opportunistically
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now.toISOString());
@@ -96,9 +115,59 @@ export async function getSessionUser(): Promise<User | null> {
     const tokenHash = hashToken(token);
     const now = new Date().toISOString();
 
-    const sessionRow = db
+    let sessionRow = db
       .prepare('SELECT user_id, expires_at FROM sessions WHERE id = ? AND expires_at > ?')
       .get(tokenHash, now) as { user_id: string; expires_at: string } | undefined;
+
+    // On Vercel serverless ephemeral /tmp containers, re-hydrate verified signed session if needed
+    if (!sessionRow && process.env.VERCEL === '1' && token.includes('.')) {
+      const parts = token.split('.');
+      if (parts.length === 3) {
+        const [, payloadB64, sig] = parts;
+        const expected = signPayload(payloadB64);
+        const sigBuf = Buffer.from(sig);
+        const expBuf = Buffer.from(expected);
+        if (sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf)) {
+          const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+            u?: User;
+            exp?: string;
+          };
+          if (parsed?.u?.id && parsed.exp && parsed.exp > now) {
+            const u = parsed.u;
+            db.prepare(
+              `INSERT OR IGNORE INTO users (id, role, name, phone, email, photo_url, location, city, area, address, status, approval_status, profile_completed, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).run(
+              u.id,
+              u.role,
+              u.name,
+              u.phone,
+              u.email ?? null,
+              u.photoUrl ?? null,
+              u.location ?? null,
+              u.city ?? null,
+              u.area ?? null,
+              u.address ?? null,
+              u.status || 'active',
+              u.approvalStatus || 'approved',
+              u.profileCompleted ? 1 : 0,
+              u.createdAt || now,
+              u.updatedAt || now
+            );
+            if (u.role === 'customer') {
+              db.prepare(
+                `INSERT OR IGNORE INTO customers (id, user_id, preferred_area, saved_maids, total_bookings, created_at, updated_at)
+                 VALUES (?, ?, ?, '[]', 0, ?, ?)`
+              ).run(u.id, u.id, u.area ?? null, now, now);
+            }
+            db.prepare(
+              'INSERT OR IGNORE INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)'
+            ).run(tokenHash, u.id, parsed.exp, now);
+            sessionRow = { user_id: u.id, expires_at: parsed.exp };
+          }
+        }
+      }
+    }
 
     if (!sessionRow) return null;
 
