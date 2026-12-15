@@ -1,13 +1,24 @@
 import { ref, uploadBytes, getDownloadURL, deleteObject, uploadString } from 'firebase/storage';
-import { storage } from '../firebase/config';
+import { storage, isFirebaseConfigured } from '../firebase/config';
+import { apiJson } from '../realtime-bus';
 
-/**
- * Upload a File object to Firebase Storage
- * @param path Storage path (e.g. 'maids/profile-photos/maid123.jpg')
- * @param file File object
- * @returns Public download URL
- */
 export async function uploadFile(path: string, file: File): Promise<string> {
+  if (!isFirebaseConfigured) {
+    const formData = new FormData();
+    formData.append('path', path);
+    formData.append('file', file);
+    const res = await fetch('/api/uploads', {
+      method: 'POST',
+      credentials: 'include',
+      body: formData,
+    });
+    const data = (await res.json()) as { url?: string; error?: string };
+    if (!res.ok || !data.url) {
+      throw new Error(data.error || 'Upload failed');
+    }
+    return data.url;
+  }
+
   try {
     const storageRef = ref(storage, path);
     const snapshot = await uploadBytes(storageRef, file);
@@ -19,13 +30,15 @@ export async function uploadFile(path: string, file: File): Promise<string> {
   }
 }
 
-/**
- * Upload a Base64/DataURL string (e.g. captured live selfie) to Firebase Storage
- * @param path Storage path (e.g. 'maids/selfies/maid123.png')
- * @param dataUrl Base64 data URL string
- * @returns Public download URL
- */
 export async function uploadDataUrl(path: string, dataUrl: string): Promise<string> {
+  if (!isFirebaseConfigured) {
+    const data = await apiJson<{ url: string }>('/api/uploads', {
+      method: 'POST',
+      body: JSON.stringify({ path, dataUrl }),
+    });
+    return data.url;
+  }
+
   try {
     const storageRef = ref(storage, path);
     const snapshot = await uploadString(storageRef, dataUrl, 'data_url');
@@ -37,11 +50,18 @@ export async function uploadDataUrl(path: string, dataUrl: string): Promise<stri
   }
 }
 
-/**
- * Delete a file from Firebase Storage
- * @param path Storage path or full URL
- */
 export async function deleteStorageFile(path: string): Promise<boolean> {
+  if (!isFirebaseConfigured) {
+    try {
+      await apiJson<{ success: boolean }>(`/api/uploads?path=${encodeURIComponent(path)}`, {
+        method: 'DELETE',
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   try {
     const storageRef = ref(storage, path);
     await deleteObject(storageRef);

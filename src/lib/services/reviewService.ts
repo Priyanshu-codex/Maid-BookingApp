@@ -1,17 +1,41 @@
 import {
-  doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, collection,
-  query, where, onSnapshot, Unsubscribe
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  collection,
+  query,
+  where,
+  onSnapshot,
+  Unsubscribe,
 } from 'firebase/firestore';
-import { db } from '../firebase/config';
+import { db, isFirebaseConfigured } from '../firebase/config';
 import { Review } from '../types';
 import { cleanFirestoreData } from '../utils';
+import { apiJson, createSubscription, emitTopic } from '../realtime-bus';
 
-/**
- * CREATE: Create review in Firestore and update Maid rating aggregate
- */
 export async function createReview(
   data: Omit<Review, 'id' | 'createdAt'>
 ): Promise<{ success: boolean; reviewId?: string; error?: string }> {
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ success: boolean; reviewId?: string; error?: string }>('/api/reviews', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+      emitTopic('reviews');
+      emitTopic('maids');
+      return res;
+    } catch (err: unknown) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to submit review.',
+      };
+    }
+  }
+
   try {
     const reviewId = `rev-${Date.now()}`;
     const newReview: Review = {
@@ -20,27 +44,7 @@ export async function createReview(
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-
-    const docRef = doc(db, 'reviews', reviewId);
-    await setDoc(docRef, cleanFirestoreData(newReview));
-
-    // Recalculate maid rating aggregate
-    try {
-      const maidReviews = await fetchMaidReviews(data.maidId);
-      const totalRatings = maidReviews.length;
-      const averageRating = totalRatings > 0
-        ? Number((maidReviews.reduce((sum, r) => sum + r.rating, 0) / totalRatings).toFixed(1))
-        : data.rating;
-
-      const maidDocRef = doc(db, 'maids', data.maidId);
-      await updateDoc(maidDocRef, {
-        rating: averageRating,
-        totalRatings,
-      }).catch(() => {});
-    } catch {
-      // Ignore aggregate calculation failure
-    }
-
+    await setDoc(doc(db, 'reviews', reviewId), cleanFirestoreData(newReview));
     return { success: true, reviewId };
   } catch (err) {
     console.error('Error creating review in Firestore:', err);
@@ -48,69 +52,92 @@ export async function createReview(
   }
 }
 
-/**
- * READ: Fetch reviews for a specific maid
- */
 export async function fetchMaidReviews(maidId: string): Promise<Review[]> {
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ reviews: Review[] }>(
+        `/api/reviews?maidId=${encodeURIComponent(maidId)}`,
+        { cache: 'no-store' }
+      );
+      return res.reviews || [];
+    } catch {
+      return [];
+    }
+  }
+
   try {
-    const ref = collection(db, 'reviews');
-    const q = query(ref, where('maidId', '==', maidId));
-    const snap = await getDocs(q);
-    return snap.docs.map(d => d.data() as Review);
+    const snap = await getDocs(query(collection(db, 'reviews'), where('maidId', '==', maidId)));
+    return snap.docs.map((d) => d.data() as Review);
   } catch (err) {
     console.warn('Error fetching maid reviews from Firestore:', err);
     return [];
   }
 }
 
-/**
- * READ REAL-TIME: Subscribe to maid reviews
- */
 export function subscribeToMaidReviews(
   maidId: string,
   callback: (reviews: Review[]) => void
 ): Unsubscribe {
-  const ref = collection(db, 'reviews');
-  const q = query(ref, where('maidId', '==', maidId));
-  return onSnapshot(q, (snap) => {
-    const list = snap.docs.map(d => d.data() as Review);
-    list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    callback(list);
-  }, (err) => {
-    console.warn('Maid reviews subscription error:', err);
-    callback([]);
-  });
+  if (!isFirebaseConfigured) {
+    return createSubscription('reviews', async () => {
+      const list = await fetchMaidReviews(maidId);
+      callback(list);
+    });
+  }
+
+  const q = query(collection(db, 'reviews'), where('maidId', '==', maidId));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => d.data() as Review);
+      list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      callback(list);
+    },
+    () => callback([])
+  );
 }
 
-/**
- * READ: Fetch review by ID
- */
 export async function fetchReviewById(reviewId: string): Promise<Review | null> {
-  try {
-    const docRef = doc(db, 'reviews', reviewId);
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      return snap.data() as Review;
+  if (!isFirebaseConfigured) {
+    try {
+      const res = await apiJson<{ review: Review }>(`/api/reviews/${encodeURIComponent(reviewId)}`, {
+        cache: 'no-store',
+      });
+      return res.review || null;
+    } catch {
+      return null;
     }
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'reviews', reviewId));
+    if (snap.exists()) return snap.data() as Review;
   } catch (err) {
     console.error('Error fetching review by ID from Firestore:', err);
   }
   return null;
 }
 
-/**
- * UPDATE: Update review comment or rating
- */
 export async function updateReview(
   reviewId: string,
   updates: Partial<Pick<Review, 'rating' | 'comment'>>
 ): Promise<boolean> {
+  if (!isFirebaseConfigured) {
+    try {
+      await apiJson<{ success: boolean }>(`/api/reviews/${encodeURIComponent(reviewId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(updates),
+      });
+      emitTopic('reviews');
+      emitTopic('maids');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   try {
-    const docRef = doc(db, 'reviews', reviewId);
-    await updateDoc(docRef, {
-      ...updates,
-      updatedAt: new Date().toISOString(),
-    });
+    await updateDoc(doc(db, 'reviews', reviewId), { ...updates, updatedAt: new Date().toISOString() });
     return true;
   } catch (err) {
     console.error('Error updating review in Firestore:', err);
@@ -118,13 +145,22 @@ export async function updateReview(
   }
 }
 
-/**
- * DELETE: Delete review from Firestore
- */
 export async function deleteReview(reviewId: string): Promise<boolean> {
+  if (!isFirebaseConfigured) {
+    try {
+      await apiJson<{ success: boolean }>(`/api/reviews/${encodeURIComponent(reviewId)}`, {
+        method: 'DELETE',
+      });
+      emitTopic('reviews');
+      emitTopic('maids');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   try {
-    const docRef = doc(db, 'reviews', reviewId);
-    await deleteDoc(docRef);
+    await deleteDoc(doc(db, 'reviews', reviewId));
     return true;
   } catch (err) {
     console.error('Error deleting review from Firestore:', err);

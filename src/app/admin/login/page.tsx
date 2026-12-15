@@ -19,6 +19,16 @@ export default function AdminLoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [needsSetup, setNeedsSetup] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/auth/admin-status', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d: { needsSetup?: boolean }) => {
+        if (d.needsSetup) setNeedsSetup(true);
+      })
+      .catch(() => {});
+  }, []);
 
   // If already authenticated as Admin, redirect immediately
   useEffect(() => {
@@ -86,6 +96,12 @@ export default function AdminLoginPage() {
           </CardHeader>
 
           <CardContent className="space-y-4 pt-2">
+            {needsSetup && (
+              <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs font-medium text-blue-800">
+                First-run setup: No administrator account exists yet. Enter an email and password (min 8 characters) to initialize the primary administrator.
+              </div>
+            )}
+
             {error && (
               <div className="p-3 rounded-xl bg-[var(--error-50)] border border-[var(--error-100)] text-xs font-medium text-[var(--error-700)] flex items-center gap-2">
                 <AlertCircle className="size-4 shrink-0" />
