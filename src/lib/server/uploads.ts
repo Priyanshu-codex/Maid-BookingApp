@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const UPLOADS_ROOT = path.join(process.cwd(), 'data', 'uploads');
+export const UPLOADS_ROOT = path.join(process.env.MAIDEASY_DATA_DIR || path.join(process.cwd(), 'data'), 'uploads');
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
 
 const MIME_TO_EXT: Record<string, string> = {

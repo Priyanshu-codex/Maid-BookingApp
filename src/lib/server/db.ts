@@ -12,7 +12,7 @@ function getDatabaseSyncCtor(): typeof DatabaseSyncType {
   return sqlite.DatabaseSync;
 }
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+const DATA_DIR = process.env.MAIDEASY_DATA_DIR || path.join(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'maideasy.db');
 
 declare global {
@@ -313,6 +313,62 @@ function seedInitialConfigIfNeeded(db: DatabaseSyncType) {
         now
       );
     }
+  }
+
+  // 4. Seed one example approved maid for immediate booking on fresh installations (non-destructive)
+  const maidCountRow = db.prepare('SELECT COUNT(*) as count FROM maids').get() as { count: number };
+  if (Number(maidCountRow?.count ?? 0) === 0) {
+    const exampleUserId = 'user-m1';
+    const exampleMaidId = 'maid-1';
+    db.prepare(
+      `INSERT OR IGNORE INTO users (
+        id, role, name, phone, email, photo_url, location, city, area, address,
+        status, approval_status, profile_completed, created_at, updated_at
+      ) VALUES (?, 'maid', ?, ?, ?, ?, 'Bhilai', 'Bhilai', 'Nehru Nagar', ?, 'active', 'approved', 1, ?, ?)`
+    ).run(
+      exampleUserId,
+      'Sunita Verma',
+      '9876543210',
+      'sunita.verma@maideasy.in',
+      '/images/hero_maid_professional.jpg',
+      'House 12, Street 4, Nehru Nagar, Bhilai',
+      now,
+      now
+    );
+
+    db.prepare(
+      `INSERT OR IGNORE INTO maids (
+        id, user_id, name, phone, email, gender, profile_photo,
+        verification_status, selfie_status, approval_status, aadhaar_masked,
+        location, city, area, address, pincode, service_areas, work_radius,
+        qualification, experience, services, languages, bio,
+        hourly_price, daily_price, monthly_price, availability,
+        rating, total_ratings, total_bookings, completed_bookings, profile_views,
+        is_active, created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, 'female', ?,
+        'verified', 'verified', 'approved', 'XXXX-XXXX-XXXX-4521',
+        'Bhilai', 'Bhilai', 'Nehru Nagar', ?, '490020', ?, 5,
+        'Higher Secondary (12th)', 6, ?, ?, ?,
+        150, 450, 3500, 'available',
+        4.8, 0, 0, 0, 0,
+        1, ?, ?
+      )`
+    ).run(
+      exampleMaidId,
+      exampleUserId,
+      'Sunita Verma',
+      '9876543210',
+      'sunita.verma@maideasy.in',
+      '/images/hero_maid_professional.jpg',
+      'House 12, Street 4, Nehru Nagar, Bhilai',
+      JSON.stringify(['Nehru Nagar', 'Sector 7', 'Sector 6', 'Smriti Nagar', 'Supela']),
+      JSON.stringify(['Cleaning', 'Cooking', 'House Help']),
+      JSON.stringify(['Hindi', 'Chhattisgarhi']),
+      'Experienced household cook and cleaning specialist with 6+ years of service in Bhilai.',
+      now,
+      now
+    );
   }
 }
 
