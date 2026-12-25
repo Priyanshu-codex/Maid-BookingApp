@@ -23,7 +23,7 @@ type NormalRole = 'customer' | 'maid';
 export function LoginForm() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { login, loginWithGoogle, isLoading } = useAuth();
+  const { user, isAuthenticated, isInitializing, login, loginWithGoogle, resetPassword, isLoading } = useAuth();
   const { showToast } = useApp();
 
   const roleParam = searchParams.get('role');
@@ -33,6 +33,20 @@ export function LoginForm() {
       router.replace('/admin/login');
     }
   }, [roleParam, router]);
+
+  // Redirect already-authenticated returning users to the right destination
+  useEffect(() => {
+    if (isInitializing || !isAuthenticated || !user) return;
+    if (user.role === 'admin') {
+      router.replace('/admin');
+    } else if (user.role === 'maid') {
+      if (user.profileCompleted === false) router.replace('/maid/register');
+      else if (user.approvalStatus === 'approved') router.replace('/maid/dashboard');
+    } else {
+      if (user.profileCompleted === false) router.replace('/profile/create');
+      else router.replace('/home');
+    }
+  }, [isInitializing, isAuthenticated, user, router]);
 
   const initialRole: NormalRole = roleParam === 'maid' ? 'maid' : 'customer';
   const [role, setRole] = useState<NormalRole>(initialRole);
@@ -108,6 +122,24 @@ export function LoginForm() {
       else router.push('/home');
     } else {
       showToast('error', 'Login failed', result.error);
+    }
+  };
+
+  const [isResetting, setIsResetting] = useState(false);
+
+  const handleForgotPassword = async () => {
+    if (!emailInput.trim() || !emailInput.includes('@')) {
+      setErrors((prev) => ({ ...prev, email: 'Enter your registered email address first' }));
+      showToast('warning', 'Email Required', 'Please enter your email address above to receive a reset link.');
+      return;
+    }
+    setIsResetting(true);
+    const res = await resetPassword(emailInput);
+    setIsResetting(false);
+    if (res.success) {
+      showToast('success', 'Reset Link Sent', 'Check your email inbox for password reset instructions.');
+    } else {
+      showToast('error', 'Reset Unavailable', res.error || 'Could not send reset email.');
     }
   };
 
@@ -322,12 +354,22 @@ export function LoginForm() {
 
             {/* Password Input */}
             <div className="space-y-1.5">
-              <label
-                htmlFor="passwordInput"
-                className="block text-xs font-semibold text-slate-700"
-              >
-                Password
-              </label>
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="passwordInput"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Password
+                </label>
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  disabled={isResetting}
+                  className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline disabled:opacity-50 cursor-pointer"
+                >
+                  {isResetting ? 'Sending...' : 'Forgot password?'}
+                </button>
+              </div>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
                   <Lock className="size-4" />

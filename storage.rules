@@ -4,31 +4,71 @@ service firebase.storage {
     function isAuthenticated() {
       return request.auth != null;
     }
-    
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'admin' ||
+        (firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+         firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin')
+      );
+    }
+
+    function isMaidOwner(maidId) {
+      return isAuthenticated() && (
+        maidId == request.auth.uid ||
+        maidId == ('maid-' + request.auth.uid)
+      );
+    }
+
     function isValidImage() {
       return request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
     }
 
-    // Maid profile photos & selfies — readable publicly, writable only when authenticated
-    match /maids/{maidId}/{allPaths=**} {
-      allow read: if true;
-      allow create, update: if isAuthenticated() && isValidImage();
-      allow delete: if isAuthenticated();
-    }
-    
-    // User profile uploads — owner access only
-    match /users/{userId}/{allPaths=**} {
-      allow read: if true;
-      allow create, update: if isAuthenticated() && request.auth.uid == userId && isValidImage();
-      allow delete: if isAuthenticated() && request.auth.uid == userId;
+    function isValidDocument() {
+      return request.resource.size < 10 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*')
+            || request.resource.contentType == 'application/pdf');
     }
 
-    // General application assets / uploads
-    match /{allPaths=**} {
+    // Maid public profile photo — publicly readable, writable only by owner or admin
+    match /maids/{maidId}/profile-photo.{ext} {
       allow read: if true;
-      allow create, update: if isAuthenticated() && isValidImage();
-      allow delete: if isAuthenticated();
+      allow create, update: if (isMaidOwner(maidId) || isAdmin()) && isValidImage();
+      allow delete: if isMaidOwner(maidId) || isAdmin();
+    }
+
+    // Sensitive identity verification files (live selfie, Aadhaar docs) — owner or admin ONLY
+    match /maids/{maidId}/selfie.{ext} {
+      allow read: if isMaidOwner(maidId) || isAdmin();
+      allow create, update: if (isMaidOwner(maidId) || isAdmin()) && isValidImage();
+      allow delete: if isAdmin();
+    }
+
+    match /maids/{maidId}/documents/{allPaths=**} {
+      allow read: if isMaidOwner(maidId) || isAdmin();
+      allow create, update: if (isMaidOwner(maidId) || isAdmin()) && isValidDocument();
+      allow delete: if isAdmin();
+    }
+
+    // Other maid assets — owner or admin only
+    match /maids/{maidId}/{allPaths=**} {
+      allow read: if isMaidOwner(maidId) || isAdmin();
+      allow create, update: if (isMaidOwner(maidId) || isAdmin()) && isValidImage();
+      allow delete: if isMaidOwner(maidId) || isAdmin();
+    }
+
+    // User profile photos — owner or admin write
+    match /users/{userId}/{allPaths=**} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      allow create, update: if isAuthenticated() && (request.auth.uid == userId || isAdmin()) && isValidImage();
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Default deny for everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
     }
   }
 }

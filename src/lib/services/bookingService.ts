@@ -90,23 +90,51 @@ export async function createBooking(
     }
 
     const appSettings = await fetchAppSettings();
-    const platformFeePercent = appSettings.pricing.platformFeePercent || 5;
+    const platformFeePercent = appSettings.pricing.platformFeePercent ?? 5;
+    const taxPercent = appSettings.pricing.taxPercent ?? 0;
     const bookingId = `bk-${Date.now()}`;
     const bookingNumber = generateBookingNumber();
     const platformFee = Math.round(data.serviceAmount * (platformFeePercent / 100));
-    const totalAmount = data.serviceAmount + platformFee - (data.discount || 0);
+    const tax = Math.round(data.serviceAmount * (taxPercent / 100));
+    const totalAmount = data.serviceAmount + platformFee + tax - (data.discount || 0);
 
     const booking: Booking = {
       ...data,
       id: bookingId,
       bookingNumber,
       platformFee,
+      tax,
       totalAmount,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
     await setDoc(doc(db, 'bookings', bookingId), cleanFirestoreData(booking));
+
+    // Send booking notifications to customer and maid (non-blocking)
+    try {
+      const { sendAppNotification } = await import('./notificationService');
+      const maidUserId = data.maidId.startsWith('maid-') ? data.maidId.slice(5) : data.maidId;
+      await Promise.all([
+        sendAppNotification({
+          userId: data.customerId,
+          title: booking.bookingStatus === 'confirmed' ? 'Booking Confirmed!' : 'Booking Request Sent!',
+          message: `Your booking #${bookingNumber} for ${data.serviceName} on ${data.date} with ${data.maidName} has been placed.`,
+          type: 'booking',
+          data: { link: `/bookings/${bookingId}`, bookingId },
+        }),
+        sendAppNotification({
+          userId: maidUserId,
+          title: 'New Booking Request',
+          message: `New booking request #${bookingNumber} from ${data.customerName} for ${data.serviceName} on ${data.date}.`,
+          type: 'booking',
+          data: { link: `/maid/bookings/${bookingId}`, bookingId },
+        }),
+      ]);
+    } catch {
+      // Non-blocking notification failure
+    }
+
     return { success: true, bookingId, bookingNumber };
   } catch (err) {
     console.error('Error creating booking in Firestore:', err);

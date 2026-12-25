@@ -112,6 +112,19 @@ export async function completeUserProfile(
       updatedAt: new Date().toISOString(),
     };
     await setDoc(userRef, cleanFirestoreData(fullUser), { merge: true });
+    if (resolvedRole === 'customer') {
+      await setDoc(
+        doc(db, 'customers', data.id),
+        cleanFirestoreData({
+          ...fullUser,
+          role: 'customer',
+          preferredArea: fullUser.area || undefined,
+          totalBookings: 0,
+          savedMaids: [],
+        }),
+        { merge: true }
+      ).catch(() => {});
+    }
     return { success: true, user: fullUser };
   } catch (err: unknown) {
     return { success: false, error: (err as Error)?.message || 'Failed to save profile.' };

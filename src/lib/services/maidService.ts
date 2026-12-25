@@ -269,14 +269,24 @@ export async function submitMaidRegistration(
 
     const maidId = `maid-${effectiveUserId}`;
     const maskedAadhaar = form.aadhaarNumber ? maskAadhaar(form.aadhaarNumber) : '';
-    let photoUrl = form.profilePhotoPreview || undefined;
-    let selfieUrl = form.selfieDataUrl || undefined;
+    let photoUrl =
+      form.profilePhotoPreview && !form.profilePhotoPreview.startsWith('data:')
+        ? form.profilePhotoPreview
+        : undefined;
+    let selfieUrl =
+      form.selfieDataUrl && !form.selfieDataUrl.startsWith('data:')
+        ? form.selfieDataUrl
+        : undefined;
 
     if (form.profilePhoto) {
       try {
         photoUrl = await uploadFile(`maids/${maidId}/profile-photo.jpg`, form.profilePhoto);
       } catch (e) {
-        console.warn('Storage upload for profilePhoto skipped or failed:', e);
+        console.error('Storage upload for profilePhoto failed:', e);
+        return {
+          success: false,
+          error: 'Failed to upload profile photo. Please check your connection and try again.',
+        };
       }
     }
 
@@ -284,7 +294,11 @@ export async function submitMaidRegistration(
       try {
         selfieUrl = await uploadDataUrl(`maids/${maidId}/selfie.png`, form.selfieDataUrl);
       } catch (e) {
-        console.warn('Storage upload for selfieUrl skipped or failed:', e);
+        console.error('Storage upload for selfieUrl failed:', e);
+        return {
+          success: false,
+          error: 'Failed to upload verification selfie. Please check your connection and try again.',
+        };
       }
     }
 
@@ -297,8 +311,8 @@ export async function submitMaidRegistration(
       gender: form.gender,
       profilePhoto: photoUrl,
       selfieUrl,
-      verificationStatus: selfieUrl ? 'verified' : 'submitted',
-      selfieStatus: selfieUrl ? 'verified' : 'captured',
+      verificationStatus: selfieUrl ? 'submitted' : 'not_submitted',
+      selfieStatus: selfieUrl ? 'verification_pending' : 'not_captured',
       approvalStatus: 'under_review',
       aadhaarMasked: maskedAadhaar,
       location: form.location,
