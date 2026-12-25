@@ -151,7 +151,7 @@ export async function markNotificationAsRead(notifId: string): Promise<boolean> 
   }
 }
 
-export async function markAllNotificationsAsRead(): Promise<boolean> {
+export async function markAllNotificationsAsRead(userId?: string): Promise<boolean> {
   if (!isFirebaseConfigured) {
     try {
       await apiJson<{ success: boolean }>('/api/notifications/mark-all-read', {
@@ -163,7 +163,30 @@ export async function markAllNotificationsAsRead(): Promise<boolean> {
       return false;
     }
   }
-  return false;
+
+  if (!userId) return false;
+  try {
+    const q = query(
+      collection(db, 'notifications'),
+      where('userId', '==', userId),
+      where('read', '==', false)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return true;
+    const docs = snap.docs;
+    const chunkSize = 400;
+    for (let i = 0; i < docs.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      docs.slice(i, i + chunkSize).forEach((d) => {
+        batch.update(d.ref, { read: true });
+      });
+      await batch.commit();
+    }
+    return true;
+  } catch (err) {
+    console.error('Error marking all notifications read in Firestore:', err);
+    return false;
+  }
 }
 
 export async function broadcastNotification(
@@ -207,7 +230,10 @@ export async function broadcastNotification(
 
     if (target === 'all' || target === 'maids') {
       const maidsSnap = await getDocs(collection(db, 'maids'));
-      maidsSnap.docs.forEach((d) => userIds.add(d.id));
+      maidsSnap.docs.forEach((d) => {
+        const mData = d.data() as { userId?: string };
+        userIds.add(mData.userId || d.id);
+      });
     }
 
     if (userIds.size === 0) {

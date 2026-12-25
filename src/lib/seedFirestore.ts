@@ -222,8 +222,8 @@ export async function seedDatabase() {
   console.log('🌱 Seeding Firestore Database structured initial data...');
 
   // 1. Settings
-  await setDoc(doc(db, 'settings', 'app'), APP_SETTINGS);
-  console.log('✓ Seeding settings/app doc done.');
+  await setDoc(doc(db, 'settings', 'global'), APP_SETTINGS);
+  console.log('✓ Seeding settings/global doc done.');
 
   // 2. Users
   for (const user of USERS) {

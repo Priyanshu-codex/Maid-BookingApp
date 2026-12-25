@@ -1,12 +1,13 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   signInWithPopup,
   GoogleAuthProvider,
   signOut,
+  sendPasswordResetEmail,
   onAuthStateChanged,
   User as FirebaseUser,
 } from 'firebase/auth';
@@ -68,6 +69,7 @@ interface AuthContextValue {
   login: (role: UserRole, emailOrPhone: string, password?: string) => Promise<AuthResult>;
   adminLogin: (emailOrPhone: string, password: string) => Promise<AuthResult>;
   loginWithGoogle: (role: UserRole) => Promise<AuthResult>;
+  resetPassword: (emailOrPhone: string) => Promise<{ success: boolean; error?: string }>;
   logout: () => void;
   signup: (
     role: UserRole,
@@ -95,6 +97,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isInitializing, setIsInitializing] = useState(true);
+  // Prevents onAuthStateChanged from creating a default 'customer' doc while
+  // loginWithGoogle or signup is creating the account with its selected role.
+  const authFlowInProgressRef = useRef(false);
 
   useEffect(() => {
     let mounted = true;
@@ -130,7 +135,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             let rejectionReason = data.rejectionReason;
 
             if (data.role === 'maid') {
-              const maidSnap = await getDoc(doc(db, 'maids', `maid-${fbUser.uid}`)).catch(() => null);
+              let maidSnap = await getDoc(doc(db, 'maids', `maid-${fbUser.uid}`)).catch(() => null);
+              if (!maidSnap || !maidSnap.exists()) {
+                maidSnap = await getDoc(doc(db, 'maids', fbUser.uid)).catch(() => null);
+              }
               if (maidSnap && maidSnap.exists()) {
                 const mData = maidSnap.data();
                 if (mData.approvalStatus) approvalStatus = mData.approvalStatus;
@@ -153,7 +161,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               rejectionReason,
               profileCompleted: complete,
             });
-          } else {
+          } else if (!authFlowInProgressRef.current) {
             const pendingUser: User = {
               id: fbUser.uid,
               role: 'customer',
@@ -167,6 +175,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               createdAt: new Date().toISOString(),
             };
             await setDoc(userDocRef, cleanFirestoreData(pendingUser), { merge: true });
+            await setDoc(
+              doc(db, 'customers', fbUser.uid),
+              cleanFirestoreData({
+                ...pendingUser,
+                role: 'customer',
+                totalBookings: 0,
+                savedMaids: [],
+              }),
+              { merge: true }
+            ).catch(() => {});
             setUser(pendingUser);
           }
         } catch (err) {
@@ -211,12 +229,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const snap = await getDoc(doc(db, 'users', uid));
         if (snap.exists()) {
           const data = snap.data() as User;
+          if (data.status === 'suspended') {
+            await signOut(auth);
+            setIsLoading(false);
+            return { success: false, error: 'Your account has been suspended. Please contact support.' };
+          }
+          let approvalStatus = data.approvalStatus;
+          let rejectionReason = data.rejectionReason;
+          if (data.role === 'maid') {
+            let maidSnap = await getDoc(doc(db, 'maids', `maid-${uid}`)).catch(() => null);
+            if (!maidSnap || !maidSnap.exists()) {
+              maidSnap = await getDoc(doc(db, 'maids', uid)).catch(() => null);
+            }
+            if (maidSnap && maidSnap.exists()) {
+              const mData = maidSnap.data();
+              if (mData.approvalStatus) approvalStatus = mData.approvalStatus;
+              if (mData.rejectionReason) rejectionReason = mData.rejectionReason;
+            }
+          }
           const complete = isProfileComplete(data);
           const resolvedUser: User = {
             ...data,
             id: uid,
             role: data.role || role,
-            approvalStatus: data.role === 'customer' ? 'approved' : data.approvalStatus || 'pending',
+            approvalStatus: data.role === 'customer' ? 'approved' : approvalStatus || 'pending',
+            rejectionReason,
             profileCompleted: complete,
           };
           setUser(resolvedUser);
@@ -292,8 +329,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     setIsLoading(true);
+    authFlowInProgressRef.current = true;
     try {
       const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, provider);
       const fbUser = result.user;
       const userDocRef = doc(db, 'users', fbUser.uid);
@@ -301,15 +340,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       if (snap.exists()) {
         const data = snap.data() as User;
+        if (data.status === 'suspended') {
+          await signOut(auth);
+          authFlowInProgressRef.current = false;
+          setIsLoading(false);
+          return { success: false, error: 'Your account has been suspended. Please contact support.' };
+        }
+        let approvalStatus = data.approvalStatus;
+        let rejectionReason = data.rejectionReason;
+        if (data.role === 'maid') {
+          let maidSnap = await getDoc(doc(db, 'maids', `maid-${fbUser.uid}`)).catch(() => null);
+          if (!maidSnap || !maidSnap.exists()) {
+            maidSnap = await getDoc(doc(db, 'maids', fbUser.uid)).catch(() => null);
+          }
+          if (maidSnap && maidSnap.exists()) {
+            const mData = maidSnap.data();
+            if (mData.approvalStatus) approvalStatus = mData.approvalStatus;
+            if (mData.rejectionReason) rejectionReason = mData.rejectionReason;
+          }
+        }
         const complete = isProfileComplete(data);
         const resolvedUser: User = {
           ...data,
           id: fbUser.uid,
           role: data.role || role,
-          approvalStatus: data.role === 'customer' ? 'approved' : data.approvalStatus || 'pending',
+          approvalStatus: data.role === 'customer' ? 'approved' : approvalStatus || 'pending',
+          rejectionReason,
           profileCompleted: complete,
         };
         setUser(resolvedUser);
+        authFlowInProgressRef.current = false;
         setIsLoading(false);
         return {
           success: true,
@@ -320,28 +380,43 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      const safeRole: UserRole = role === 'maid' ? 'maid' : 'customer';
       const pendingUser: User = {
         id: fbUser.uid,
-        role,
+        role: safeRole,
         name: fbUser.displayName || '',
         phone: fbUser.phoneNumber || '',
         email: fbUser.email || undefined,
         photoUrl: fbUser.photoURL || undefined,
         status: 'active',
-        approvalStatus: role === 'customer' ? 'approved' : 'pending',
+        approvalStatus: safeRole === 'customer' ? 'approved' : 'pending',
         profileCompleted: false,
         createdAt: new Date().toISOString(),
       };
       await setDoc(userDocRef, cleanFirestoreData(pendingUser), { merge: true });
+      if (safeRole === 'customer') {
+        await setDoc(
+          doc(db, 'customers', fbUser.uid),
+          cleanFirestoreData({
+            ...pendingUser,
+            role: 'customer',
+            totalBookings: 0,
+            savedMaids: [],
+          }),
+          { merge: true }
+        ).catch(() => {});
+      }
       setUser(pendingUser);
+      authFlowInProgressRef.current = false;
       setIsLoading(false);
       return {
         success: true,
         isNewUser: true,
-        role,
-        approvalStatus: role === 'customer' ? 'approved' : 'pending',
+        role: safeRole,
+        approvalStatus: safeRole === 'customer' ? 'approved' : 'pending',
       };
     } catch (err: unknown) {
+      authFlowInProgressRef.current = false;
       setIsLoading(false);
       return { success: false, error: (err as Error)?.message || 'Google Sign-In failed.' };
     }
@@ -412,6 +487,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
 
         await setDoc(doc(db, 'users', uid), cleanFirestoreData(newUser), { merge: true });
+        if (role === 'customer') {
+          await setDoc(
+            doc(db, 'customers', uid),
+            cleanFirestoreData({
+              ...newUser,
+              role: 'customer',
+              preferredArea: newUser.area || undefined,
+              totalBookings: 0,
+              savedMaids: [],
+            }),
+            { merge: true }
+          ).catch(() => {});
+        }
         setUser(newUser);
         setIsLoading(false);
         return {
@@ -478,6 +566,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [user]
   );
 
+  const resetPassword = useCallback(
+    async (emailOrPhone: string): Promise<{ success: boolean; error?: string }> => {
+      if (!isFirebaseConfigured) {
+        return {
+          success: false,
+          error: 'Password reset emails require Firebase Authentication to be configured.',
+        };
+      }
+      const trimmed = emailOrPhone.trim();
+      if (!trimmed || !trimmed.includes('@')) {
+        return {
+          success: false,
+          error: 'Please enter the email address associated with your account.',
+        };
+      }
+      try {
+        await sendPasswordResetEmail(auth, trimmed.toLowerCase());
+        return { success: true };
+      } catch (err: unknown) {
+        return {
+          success: false,
+          error: (err as Error)?.message || 'Failed to send password reset email.',
+        };
+      }
+    },
+    []
+  );
+
   const logout = useCallback(() => {
     if (!isFirebaseConfigured) {
       fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
@@ -510,6 +626,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         adminLogin,
         loginWithGoogle,
+        resetPassword,
         logout,
         signup,
         updateUser,

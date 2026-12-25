@@ -55,18 +55,17 @@ export function CustomerWizardForm() {
       return;
     }
 
-    // If approved and complete, route directly into the app
-    if (user.profileCompleted === true) {
-      if (user.role === 'admin') router.push('/admin');
-      else if (user.role === 'maid') router.push('/maid/dashboard');
-      else router.push('/home');
+    // If role is maid, immediately route to the Complete Maid Profile Form (or dashboard if submitted)
+    const roleParam = searchParams.get('role');
+    if (user.role === 'maid' || roleParam === 'maid') {
+      router.replace(user.profileCompleted ? '/maid/dashboard' : '/maid/register');
       return;
     }
 
-    // If role is maid, immediately route to the Complete Maid Profile Form
-    const roleParam = searchParams.get('role');
-    if (user.role === 'maid' || roleParam === 'maid') {
-      router.replace('/maid/register');
+    // If approved and complete, route directly into the app
+    if (user.profileCompleted === true) {
+      if (user.role === 'admin') router.replace('/admin');
+      else router.replace('/home');
       return;
     }
 
@@ -88,7 +87,7 @@ export function CustomerWizardForm() {
 
   useEffect(() => {
     const areas = SUPPORTED_AREAS[city] || SUPPORTED_AREAS['Bhilai'] || [];
-    if (areas.length > 0 && (!area || !areas.includes(area))) {
+    if (areas.length > 0 && area !== '__custom__' && (!area || !areas.includes(area))) {
       setArea(areas[0]);
       setCustomArea('');
     }

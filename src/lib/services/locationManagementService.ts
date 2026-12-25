@@ -18,7 +18,7 @@ import { apiJson, createSubscription, emitTopic } from '../realtime-bus';
 const CITIES_COL = 'locations_cities';
 const LOCALITIES_COL = 'locations_localities';
 
-async function seedDefaultLocationsIfNeeded() {
+export async function seedDefaultLocationsIfNeeded() {
   if (!isFirebaseConfigured) return;
   try {
     const citySnap = await getDocs(collection(db, CITIES_COL));
@@ -69,7 +69,6 @@ export function subscribeToAllCities(callback: (cities: CityConfig[]) => void) {
     );
   }
 
-  seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(collection(db, CITIES_COL), orderBy('name', 'asc'));
   return onSnapshot(
     q,
@@ -102,7 +101,6 @@ export function subscribeToOperationalCities(callback: (cities: CityConfig[]) =>
     );
   }
 
-  seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(collection(db, CITIES_COL), where('isOperational', '==', true));
   return onSnapshot(
     q,
@@ -236,7 +234,6 @@ export function subscribeToAllLocalities(callback: (localities: LocalityConfig[]
     );
   }
 
-  seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(collection(db, LOCALITIES_COL), orderBy('name', 'asc'));
   return onSnapshot(
     q,
@@ -267,7 +264,6 @@ export function subscribeToCityLocalities(
     );
   }
 
-  seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(collection(db, LOCALITIES_COL), where('cityName', '==', cityName));
   return onSnapshot(
     q,
@@ -303,7 +299,6 @@ export function subscribeToOperationalLocalities(
     );
   }
 
-  seedDefaultLocationsIfNeeded().catch(() => {});
   const q = query(
     collection(db, LOCALITIES_COL),
     where('cityName', '==', cityName),

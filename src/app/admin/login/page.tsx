@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { isFirebaseConfigured } from '@/lib/firebase/config';
 import { Shield, Lock, Mail, Eye, EyeOff, Loader, AlertCircle } from 'lucide-react';
 import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -22,6 +23,7 @@ export default function AdminLoginPage() {
   const [needsSetup, setNeedsSetup] = useState(false);
 
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     fetch('/api/auth/admin-status', { cache: 'no-store' })
       .then((r) => r.json())
       .then((d: { needsSetup?: boolean }) => {

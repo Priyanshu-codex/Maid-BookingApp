@@ -6,116 +6,178 @@ service cloud.firestore {
     function isAuthenticated() {
       return request.auth != null;
     }
-    
+
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    // Admin authorization MUST rely on server-issued custom claims
+    // or a server-protected users/{uid}.role field — never email matching.
     function isAdmin() {
       return isAuthenticated() && (
-        request.auth.token.email == 'admin@maideasy.in' ||
-        request.auth.token.email == 'admin@maidbookingapp.com' ||
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'admin' ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
       );
     }
 
+    function isMaidOwner(maidDocData, maidId) {
+      return isAuthenticated() && (
+        maidDocData.userId == request.auth.uid ||
+        maidId == request.auth.uid ||
+        maidId == ('maid-' + request.auth.uid)
+      );
+    }
+
+    function isBookingParticipant(bookingData) {
+      return isAuthenticated() && (
+        bookingData.customerId == request.auth.uid ||
+        bookingData.maidId == request.auth.uid ||
+        bookingData.maidId == ('maid-' + request.auth.uid)
+      );
+    }
+
     // 1. Users collection
     match /users/{userId} {
-      // Authenticated users can read all user profiles (needed for booking info display)
-      allow read: if isAuthenticated();
-      // Allow newly authenticated user to create THEIR OWN profile doc only or Admin can create.
-      // Customers are auto-approved upon registration/profile completion; maids start as pending/under_review.
+      // Only the profile owner or an admin can read full user PII (email, phone, address).
+      allow read: if isOwner(userId) || isAdmin();
+
+      // Users can create only their own profile doc, never with role == 'admin'.
+      // Customers are auto-approved; maids start as pending/under_review.
       allow create: if isAuthenticated() && (
         isAdmin() || (
           request.auth.uid == userId &&
+          request.resource.data.role in ['customer', 'maid'] &&
           (!('approvalStatus' in request.resource.data) ||
-           (request.resource.data.role == 'customer' && request.resource.data.approvalStatus in ['approved', 'pending', 'under_review']) ||
-           (request.resource.data.role != 'customer' && request.resource.data.approvalStatus in ['pending', 'under_review']))
+           (request.resource.data.role == 'customer' && request.resource.data.approvalStatus == 'approved') ||
+           (request.resource.data.role == 'maid' && request.resource.data.approvalStatus in ['pending', 'under_review']))
         )
       );
-      // User can update their own profile:
-      // - Cannot alter role unless admin
-      // - Customers can set/maintain approved status
+
+      // Users can update their own non-privileged fields:
+      // - Cannot alter role or status unless admin
       // - Non-admin maids cannot approve themselves
       allow update: if isAdmin() || (
         isOwner(userId) &&
-        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role']) ||
-         request.resource.data.role == resource.data.role) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'status']) ||
+         (request.resource.data.role == resource.data.role && request.resource.data.status == resource.data.status)) &&
         (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvalStatus']) ||
          request.resource.data.approvalStatus == resource.data.approvalStatus ||
          (resource.data.role == 'customer' && request.resource.data.approvalStatus == 'approved'))
       );
-      // User can delete their own account or admin can delete
+
       allow delete: if isOwner(userId) || isAdmin();
     }
 
     // 2. Customers collection
     match /customers/{customerId} {
-      allow read: if isAuthenticated();
+      allow read: if isOwner(customerId) || isAdmin();
       allow create: if isAuthenticated() && (
         isAdmin() || (
           request.auth.uid == customerId &&
-          (!('approvalStatus' in request.resource.data) || request.resource.data.approvalStatus in ['approved', 'pending', 'under_review'])
+          (!('approvalStatus' in request.resource.data) ||
+           request.resource.data.approvalStatus == 'approved')
         )
       );
       allow update: if isAdmin() || (
         isOwner(customerId) &&
-        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvalStatus']) ||
-         request.resource.data.approvalStatus in ['approved', resource.data.approvalStatus])
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvalStatus', 'status', 'role']) ||
+         (request.resource.data.approvalStatus == resource.data.approvalStatus &&
+          request.resource.data.status == resource.data.status &&
+          request.resource.data.role == resource.data.role))
       );
       allow delete: if isOwner(customerId) || isAdmin();
     }
 
     // 3. Maids collection
     match /maids/{maidId} {
-      // Approved maids are publicly visible for browsing; full access for maid owner or admin
-      allow read: if true;
-      
-      // Maid can register their own record with status under_review or pending
-      allow create: if isAuthenticated() && (
-        request.resource.data.approvalStatus in ['under_review', 'pending'] || isAdmin()
-      );
-      
-      // Maid can update non-security fields, Admin can update anything, Authenticated users can update rating aggregates
-      allow update: if isAdmin() || (
-        isAuthenticated() && (resource.data.userId == request.auth.uid || isOwner(maidId)) &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['approvalStatus', 'verificationStatus', 'selfieStatus', 'aadhaarMasked'])
-      ) || (
+      // Only approved & active maids are publicly discoverable;
+      // maid owner and admin can read any status.
+      allow read: if (resource.data.approvalStatus == 'approved' && resource.data.isActive == true)
+        || isMaidOwner(resource.data, maidId)
+        || isAdmin();
+
+      // Maid can only create their own profile with pending/under_review status.
+      allow create: if isAdmin() || (
         isAuthenticated() &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rating', 'totalRatings'])
+        request.resource.data.userId == request.auth.uid &&
+        (maidId == request.auth.uid || maidId == ('maid-' + request.auth.uid)) &&
+        request.resource.data.approvalStatus in ['pending', 'under_review'] &&
+        request.resource.data.verificationStatus in ['not_submitted', 'submitted', 'pending'] &&
+        request.resource.data.selfieStatus in ['not_captured', 'captured', 'verification_pending']
       );
-      
-      // Maid owner or Admin can delete
-      allow delete: if isAdmin() || (isAuthenticated() && (resource.data.userId == request.auth.uid || isOwner(maidId)));
+
+      // Maid can update non-security profile fields; Admin can update anything.
+      // Note: rating/totalRatings aggregates should be updated via backend/Cloud Function
+      // or Admin SDK in production.
+      allow update: if isAdmin() || (
+        isMaidOwner(resource.data, maidId) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'userId',
+          'approvalStatus',
+          'verificationStatus',
+          'selfieStatus',
+          'aadhaarMasked',
+          'rating',
+          'totalRatings',
+          'adminNotes',
+          'rejectionReason'
+        ])
+      );
+
+      allow delete: if isAdmin() || isMaidOwner(resource.data, maidId);
     }
 
     // 4. Bookings collection
     match /bookings/{bookingId} {
-      // Authenticated users can read bookings (for slot availability conflict checking and user/maid/admin dashboard feeds)
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated();
-      allow update: if isAuthenticated() && (
-        isAdmin() ||
-        resource.data.customerId == request.auth.uid ||
-        resource.data.maidId == request.auth.uid ||
-        resource.data.maidId == ('maid-' + request.auth.uid)
+      allow read: if isAdmin() || isBookingParticipant(resource.data);
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        request.resource.data.customerId == request.auth.uid &&
+        request.resource.data.bookingStatus in ['pending', 'awaiting_maid', 'payment_pending']
       );
-      allow delete: if isAdmin() || (isAuthenticated() && (resource.data.customerId == request.auth.uid || resource.data.maidId == request.auth.uid || resource.data.maidId == ('maid-' + request.auth.uid)));
+      allow update: if isAdmin() || (
+        isBookingParticipant(resource.data) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'customerId',
+          'maidId',
+          'serviceAmount',
+          'platformFee',
+          'tax',
+          'totalAmount'
+        ])
+      );
+      allow delete: if isAdmin();
     }
 
     // 5. Payments collection
     match /payments/{paymentId} {
-      allow read: if isAuthenticated() && (isAdmin() || resource.data.userId == request.auth.uid);
-      allow create: if isAuthenticated();
-      allow update, delete: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status in ['unpaid', 'pending']
+      );
+      // Financial records must only be mutated/deleted by Admin / trusted server.
+      allow update, delete: if isAdmin();
     }
 
     // 6. Notifications collection
     match /notifications/{notifId} {
-      allow read: if isAuthenticated() && (isAdmin() || resource.data.userId == request.auth.uid);
-      allow create: if isAuthenticated();
-      allow update, delete: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow read: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        request.resource.data.keys().hasAll(['id', 'userId', 'title', 'message', 'type', 'read', 'createdAt']) &&
+        request.resource.data.read == false
+      );
+      // Owner can only mark their own notification as read
+      allow update: if isAdmin() || (
+        isAuthenticated() &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+      );
+      allow delete: if isAdmin() || (isAuthenticated() && resource.data.userId == request.auth.uid);
     }
 
     // 7. Settings collection — Admin write only, public read
@@ -124,8 +186,13 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // 8. Service Categories collection — Admin write only, public read
+    // 8. Service Categories / Services collections — Admin write only, public read
     match /service_categories/{serviceId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /services/{serviceId} {
       allow read: if true;
       allow write: if isAdmin();
     }
@@ -133,11 +200,15 @@ service cloud.firestore {
     // 9. Reviews collection
     match /reviews/{reviewId} {
       allow read: if true;
-      allow create: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+        request.resource.data.customerId == request.auth.uid &&
+        request.resource.data.rating is number &&
+        request.resource.data.rating >= 1 &&
+        request.resource.data.rating <= 5;
       allow update, delete: if isAdmin() || (isAuthenticated() && resource.data.customerId == request.auth.uid);
     }
 
-    // 10. Locations collection — Public read operational locations, Admin full write
+    // 10. Locations collections — Public read operational locations, Admin full write
     match /locations_cities/{cityId} {
       allow read: if true;
       allow write: if isAdmin();
@@ -145,8 +216,26 @@ service cloud.firestore {
 
     match /locations_localities/{localityId} {
       allow read: if true;
-      allow create: if isAuthenticated() || isAdmin();
+      // Non-admin users may only submit custom locality requests as pending & non-operational
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        request.resource.data.isCustomLocality == true &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.isOperational == false
+      );
       allow update, delete: if isAdmin();
+    }
+
+    // 11. Audit Logs — Admin append/read only, immutable
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Default deny for everything else
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

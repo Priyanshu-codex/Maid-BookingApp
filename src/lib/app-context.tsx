@@ -88,13 +88,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const markAllRead = useCallback(() => {
-    markAllNotificationsAsRead().catch(() => {
+    markAllNotificationsAsRead(user?.id).catch(() => {
       notifications.forEach((n) => {
         if (!n.read) markNotificationAsRead(n.id).catch(() => {});
       });
     });
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-  }, [notifications]);
+  }, [notifications, user?.id]);
 
   const addNotification = useCallback((n: Omit<Notification, 'id' | 'read' | 'createdAt'>) => {
     sendAppNotification(n).catch(() => {});
